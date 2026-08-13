@@ -171,14 +171,20 @@ export function arm(inst: core.$ZodType): void {
       const result = base(payload, ctx);
       m.bucket = undefined;
 
-      const settle = (r: core.ParsePayload) => {
-        // Looked up rather than carried: a nested node of this same schema shares
-        // this memoizer and would have clobbered anything stashed on it.
-        const entry = byInput.get(input);
-        if (entry) entry.issues = r.issues.length ? r.issues.slice() : EMPTY_ISSUES;
-        return r;
-      };
-      return result instanceof Promise ? result.then(settle) : settle(result);
+      // The entry is looked up rather than carried: a nested node of this same
+      // schema shares this memoizer and would clobber anything stashed on it.
+      // Written out twice so the sync path allocates no closure — it runs once
+      // per node, and capturing `byInput`/`input` there dominated everything else.
+      if (result instanceof Promise) {
+        return result.then((r) => {
+          const entry = byInput.get(input);
+          if (entry) entry.issues = r.issues.length ? r.issues.slice() : EMPTY_ISSUES;
+          return r;
+        });
+      }
+      const entry = byInput.get(input);
+      if (entry) entry.issues = result.issues.length ? result.issues.slice() : EMPTY_ISSUES;
+      return result;
     };
   });
 }
