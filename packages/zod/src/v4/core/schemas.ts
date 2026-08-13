@@ -31,24 +31,12 @@ export interface ParseContextInternal<T extends errors.$ZodIssueBase = never> ex
   readonly skipChecks?: boolean;
 }
 
-/** @internal Capability a container needs to parse input containing reference
- * cycles. Core defines the seam and calls it; the implementation is supplied per
- * schema instance by whichever layer wants the behavior. `zod/mini` supplies
- * nothing, so none of it is linked there. */
-export interface $ZodCycleOps {
-  /** Called once the container has allocated its output and before it descends.
-   * `0` continue, `1` this node was already seen and `payload` is filled, `2`
-   * this schema can't recurse so stop asking. */
-  enter(inst: $ZodType, input: object, payload: ParsePayload, ctx: ParseContextInternal): 0 | 1 | 2;
-  /** Called once the container's children are parsed. */
-  exit(inst: $ZodType, input: object, payload: ParsePayload, ctx: ParseContextInternal): void;
-}
-
-/** @internal False until a layer supplies cycle support, so the per-instance
- * lookup (a miss on most `_zod` shapes) never happens in bundles that don't. */
-export let cyclesSupported = false;
-export function supportCycles(): void {
-  cyclesSupported = true;
+/** @internal Supplies the object a container will build into. A layer that
+ * wants a parse to survive cyclic input injects one per schema instance; it
+ * registers the object here, before any child is parsed, so a reference back to
+ * the same input resolves to it. `zod/mini` injects nothing. */
+export interface $ZodMemoizer {
+  alloc<T extends object>(inst: $ZodType, payload: ParsePayload, empty: T, ctx: ParseContextInternal): T;
 }
 
 export interface ParsePayload<T = unknown> {
@@ -61,9 +49,6 @@ export interface ParsePayload<T = unknown> {
    * undefined. Set by $ZodCatch when catchValue substitutes and by every
    * $ZodTransform invocation. */
   fallback?: boolean | undefined;
-  /** @internal Set when the value came from a repeat visit to a node still being
-   * parsed. Its checks already run further up, against the finished value. */
-  memo?: boolean | undefined;
 }
 
 export type CheckFn<T> = (input: ParsePayload<T>) => util.MaybeAsync<void>;
@@ -148,8 +133,8 @@ export interface _$ZodTypeInternals {
   /** @internal */
   optout?: "optional" | undefined;
 
-  /** @internal Supplied per instance by a layer that supports cyclic input. */
-  cycles?: $ZodCycleOps | undefined;
+  /** @internal Injected per instance by a layer that supports cyclic input. */
+  memoizer?: $ZodMemoizer | undefined;
 
   /** @internal The set of literal values that will pass validation. Must be an exhaustive set. Used to determine optionality in z.record().
    *
@@ -246,8 +231,6 @@ export const $ZodType: core.$constructor<$ZodType> = /*@__PURE__*/ core.$constru
       checks: checks.$ZodCheck<never>[],
       ctx?: ParseContextInternal | undefined
     ): util.MaybeAsync<ParsePayload> => {
-      if (payload.memo) return payload;
-
       let isAborted = util.aborted(payload);
 
       let asyncResult!: Promise<unknown> | undefined;
@@ -1665,6 +1648,8 @@ function handleArrayResult(result: ParsePayload<any>, final: ParsePayload<any[]>
 export const $ZodArray: core.$constructor<$ZodArray> = /*@__PURE__*/ core.$constructor("$ZodArray", (inst, def) => {
   $ZodType.init(inst, def);
 
+  const memo = inst._zod.memoizer;
+
   inst._zod.parse = (payload, ctx) => {
     const input = payload.value;
 
@@ -1679,14 +1664,7 @@ export const $ZodArray: core.$constructor<$ZodArray> = /*@__PURE__*/ core.$const
       return payload;
     }
 
-    payload.value = Array(input.length);
-    const cyc = cyclesSupported ? inst._zod.cycles : undefined;
-    if (cyc) {
-      const outcome = cyc.enter(inst, input, payload, ctx);
-      if (outcome === 1) return payload;
-      if (outcome === 2) inst._zod.cycles = undefined;
-    }
-
+    payload.value = memo ? memo.alloc(inst, payload, Array(input.length), ctx) : Array(input.length);
     const proms: Promise<any>[] = [];
     for (let i = 0; i < input.length; i++) {
       const item = input[i];
@@ -1706,13 +1684,9 @@ export const $ZodArray: core.$constructor<$ZodArray> = /*@__PURE__*/ core.$const
     }
 
     if (proms.length) {
-      return Promise.all(proms).then(() => {
-        if (cyc) cyc.exit(inst, input, payload, ctx);
-        return payload;
-      });
+      return Promise.all(proms).then(() => payload);
     }
 
-    if (cyc) cyc.exit(inst, input, payload, ctx);
     return payload; //handleArrayResultsAsync(parseResults, final);
   };
 });
@@ -1994,6 +1968,7 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
   const catchall = def.catchall;
 
   let value!: typeof _normalized.value;
+  const memo = inst._zod.memoizer;
 
   inst._zod.parse = (payload, ctx) => {
     value ??= _normalized.value;
@@ -2008,13 +1983,7 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
       return payload;
     }
 
-    payload.value = {};
-    const cyc = cyclesSupported ? inst._zod.cycles : undefined;
-    if (cyc) {
-      const outcome = cyc.enter(inst, input, payload, ctx);
-      if (outcome === 1) return payload;
-      if (outcome === 2) inst._zod.cycles = undefined;
-    }
+    payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
 
     const proms: Promise<any>[] = [];
     const shape = value.shape;
@@ -2033,27 +2002,10 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
     }
 
     if (!catchall) {
-      if (proms.length) {
-        return Promise.all(proms).then(() => {
-          if (cyc) cyc.exit(inst, input, payload, ctx);
-          return payload;
-        });
-      }
-      if (cyc) cyc.exit(inst, input, payload, ctx);
-      return payload;
+      return proms.length ? Promise.all(proms).then(() => payload) : payload;
     }
 
-    const result = handleCatchall(proms, input, payload, ctx, _normalized.value, inst);
-    const ops = cyc;
-    if (!ops) return result;
-    if (result instanceof Promise) {
-      return result.then((r) => {
-        ops.exit(inst, input, r, ctx);
-        return r;
-      });
-    }
-    ops.exit(inst, input, result, ctx);
-    return result;
+    return handleCatchall(proms, input, payload, ctx, _normalized.value, inst);
   };
 });
 
@@ -2066,9 +2018,11 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
     const superParse = inst._zod.parse;
     const _normalized = util.cached(() => normalizeDef(def));
 
-    const generateFastpass = (shape: any, cyclic?: boolean) => {
+    const memo = inst._zod.memoizer;
+
+    const generateFastpass = (shape: any) => {
       const doc = new Doc(
-        cyclic ? ["shape", "payload", "ctx", "setProp", "inst", "cyc"] : ["shape", "payload", "ctx", "setProp"]
+        memo ? ["shape", "payload", "ctx", "setProp", "inst", "memo"] : ["shape", "payload", "ctx", "setProp"]
       );
       const normalized = _normalized.value;
 
@@ -2092,12 +2046,7 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
       }
 
       // A: preserve key order {
-      doc.write(`const newResult = {};`);
-      if (cyclic) {
-        // Register the output before descending so a back-edge binds to it.
-        doc.write(`payload.value = newResult;`);
-        doc.write(`if (cyc.enter(inst, input, payload, ctx) === 1) return payload;`);
-      }
+      doc.write(memo ? `const newResult = memo.alloc(inst, payload, {}, ctx);` : `const newResult = {};`);
       for (const key of normalized.keys) {
         const id = ids[key];
         const k = util.esc(key);
@@ -2177,16 +2126,13 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
       }
 
       doc.write(`payload.value = newResult;`);
-      if (cyclic) doc.write(`cyc.exit(inst, input, payload, ctx);`);
       doc.write(`return payload;`);
       const fn = doc.compile();
-      if (cyclic) return (payload: any, ctx: any, cyc?: any) => fn(shape, payload, ctx, setProp, inst, cyc);
+      if (memo) return (payload: any, ctx: any) => fn(shape, payload, ctx, setProp, inst, memo);
       return (payload: any, ctx: any) => fn(shape, payload, ctx, setProp);
     };
 
     let fastpass!: ReturnType<typeof generateFastpass>;
-    let fastpassCyclic!: ReturnType<typeof generateFastpass>;
-    let resolved = false;
 
     const isObject = util.isObject;
     const jit = !core.globalConfig.jitless;
@@ -2211,20 +2157,6 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
       }
 
       if (jit && fastEnabled && ctx?.async === false && ctx.jitless !== true) {
-        const cyc = cyclesSupported ? inst._zod.cycles : undefined;
-        if (cyc) {
-          // The first parse settles whether this schema can recurse: `enter`
-          // drops the capability when it can't. Until then, take the
-          // interpreted path, which calls it.
-          if (!resolved) {
-            resolved = true;
-            return superParse(payload, ctx);
-          }
-          if (!fastpassCyclic) fastpassCyclic = generateFastpass(def.shape, true);
-          payload = fastpassCyclic(payload, ctx, cyc);
-          if (!catchall || payload.memo) return payload;
-          return handleCatchall([], input, payload, ctx, value, inst);
-        }
         // always synchronous
         if (!fastpass) fastpass = generateFastpass(def.shape);
         payload = fastpass(payload, ctx);
@@ -2776,6 +2708,7 @@ export interface $ZodTuple<
 export const $ZodTuple: core.$constructor<$ZodTuple> = /*@__PURE__*/ core.$constructor("$ZodTuple", (inst, def) => {
   $ZodType.init(inst, def);
   const items = def.items;
+  const memo = inst._zod.memoizer;
 
   inst._zod.parse = (payload, ctx) => {
     const input = payload.value;
@@ -2789,14 +2722,7 @@ export const $ZodTuple: core.$constructor<$ZodTuple> = /*@__PURE__*/ core.$const
       return payload;
     }
 
-    payload.value = [];
-    const cyc = cyclesSupported ? inst._zod.cycles : undefined;
-    if (cyc) {
-      const outcome = cyc.enter(inst, input, payload, ctx);
-      if (outcome === 1) return payload;
-      if (outcome === 2) inst._zod.cycles = undefined;
-    }
-
+    payload.value = memo ? memo.alloc(inst, payload, [] as unknown[], ctx) : [];
     const proms: Promise<any>[] = [];
 
     const optinStart = getTupleOptStart(items, "optin");
@@ -2859,15 +2785,9 @@ export const $ZodTuple: core.$constructor<$ZodTuple> = /*@__PURE__*/ core.$const
     }
 
     if (proms.length) {
-      return Promise.all(proms).then(() => {
-        const r = handleTupleResults(itemResults, payload, items, input, optoutStart);
-        if (cyc) cyc.exit(inst, input, r, ctx);
-        return r;
-      });
+      return Promise.all(proms).then(() => handleTupleResults(itemResults, payload, items, input, optoutStart));
     }
-    const result = handleTupleResults(itemResults, payload, items, input, optoutStart);
-    if (cyc) cyc.exit(inst, input, result, ctx);
-    return result;
+    return handleTupleResults(itemResults, payload, items, input, optoutStart);
   };
 });
 
@@ -2997,6 +2917,7 @@ export interface $ZodRecord<Key extends $ZodRecordKey = $ZodRecordKey, Value ext
 
 export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$constructor("$ZodRecord", (inst, def) => {
   $ZodType.init(inst, def);
+  const memo = inst._zod.memoizer;
 
   inst._zod.parse = (payload, ctx) => {
     const input = payload.value;
@@ -3013,16 +2934,10 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
     }
 
     const proms: Promise<any>[] = [];
-    const cyc = cyclesSupported ? inst._zod.cycles : undefined;
 
     const values = def.keyType._zod.values;
     if (values) {
-      payload.value = {};
-      if (cyc) {
-        const outcome = cyc.enter(inst, input, payload, ctx);
-        if (outcome === 1) return payload;
-        if (outcome === 2) inst._zod.cycles = undefined;
-      }
+      payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
       const recordKeys = new Set<string | symbol>();
       for (const key of values) {
         if (typeof key === "string" || typeof key === "number" || typeof key === "symbol") {
@@ -3080,12 +2995,7 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
         });
       }
     } else {
-      payload.value = {};
-      if (cyc) {
-        const outcome = cyc.enter(inst, input, payload, ctx);
-        if (outcome === 1) return payload;
-        if (outcome === 2) inst._zod.cycles = undefined;
-      }
+      payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
       // Reflect.ownKeys for Symbol-key support; filter non-enumerable to match z.object()
       for (const key of Reflect.ownKeys(input)) {
         if (key === "__proto__") continue;
@@ -3152,12 +3062,8 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
     }
 
     if (proms.length) {
-      return Promise.all(proms).then(() => {
-        if (cyc) cyc.exit(inst, input, payload, ctx);
-        return payload;
-      });
+      return Promise.all(proms).then(() => payload);
     }
-    if (cyc) cyc.exit(inst, input, payload, ctx);
     return payload;
   };
 });
@@ -3189,6 +3095,7 @@ export interface $ZodMap<Key extends SomeType = $ZodType, Value extends SomeType
 
 export const $ZodMap: core.$constructor<$ZodMap> = /*@__PURE__*/ core.$constructor("$ZodMap", (inst, def) => {
   $ZodType.init(inst, def);
+  const memo = inst._zod.memoizer;
 
   inst._zod.parse = (payload, ctx) => {
     const input = payload.value;
@@ -3204,13 +3111,7 @@ export const $ZodMap: core.$constructor<$ZodMap> = /*@__PURE__*/ core.$construct
     }
 
     const proms: Promise<any>[] = [];
-    payload.value = new Map();
-    const cyc = cyclesSupported ? inst._zod.cycles : undefined;
-    if (cyc) {
-      const outcome = cyc.enter(inst, input, payload, ctx);
-      if (outcome === 1) return payload;
-      if (outcome === 2) inst._zod.cycles = undefined;
-    }
+    payload.value = memo ? memo.alloc(inst, payload, new Map(), ctx) : new Map();
 
     for (const [key, value] of input) {
       const keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
@@ -3227,13 +3128,7 @@ export const $ZodMap: core.$constructor<$ZodMap> = /*@__PURE__*/ core.$construct
       }
     }
 
-    if (proms.length) {
-      return Promise.all(proms).then(() => {
-        if (cyc) cyc.exit(inst, input, payload, ctx);
-        return payload;
-      });
-    }
-    if (cyc) cyc.exit(inst, input, payload, ctx);
+    if (proms.length) return Promise.all(proms).then(() => payload);
     return payload;
   };
 });
@@ -3305,6 +3200,7 @@ export interface $ZodSet<T extends SomeType = $ZodType> extends $ZodType {
 
 export const $ZodSet: core.$constructor<$ZodSet> = /*@__PURE__*/ core.$constructor("$ZodSet", (inst, def) => {
   $ZodType.init(inst, def);
+  const memo = inst._zod.memoizer;
 
   inst._zod.parse = (payload, ctx) => {
     const input = payload.value;
@@ -3319,14 +3215,7 @@ export const $ZodSet: core.$constructor<$ZodSet> = /*@__PURE__*/ core.$construct
     }
 
     const proms: Promise<any>[] = [];
-    payload.value = new Set();
-    const cyc = cyclesSupported ? inst._zod.cycles : undefined;
-    if (cyc) {
-      const outcome = cyc.enter(inst, input, payload, ctx);
-      if (outcome === 1) return payload;
-      if (outcome === 2) inst._zod.cycles = undefined;
-    }
-
+    payload.value = memo ? memo.alloc(inst, payload, new Set(), ctx) : new Set();
     for (const item of input) {
       const result = def.valueType._zod.run({ value: item, issues: [] }, ctx);
       if (result instanceof Promise) {
@@ -3334,13 +3223,7 @@ export const $ZodSet: core.$constructor<$ZodSet> = /*@__PURE__*/ core.$construct
       } else handleSetResult(result, payload);
     }
 
-    if (proms.length) {
-      return Promise.all(proms).then(() => {
-        if (cyc) cyc.exit(inst, input, payload, ctx);
-        return payload;
-      });
-    }
-    if (cyc) cyc.exit(inst, input, payload, ctx);
+    if (proms.length) return Promise.all(proms).then(() => payload);
     return payload;
   };
 });
@@ -4209,7 +4092,7 @@ function handlePipeResult(left: ParsePayload, next: $ZodType, ctx: ParseContextI
     left.aborted = true;
     return left;
   }
-  return next._zod.run({ value: left.value, issues: left.issues, fallback: left.fallback, memo: left.memo }, ctx);
+  return next._zod.run({ value: left.value, issues: left.issues, fallback: left.fallback }, ctx);
 }
 
 ////////////////////////////////////////////

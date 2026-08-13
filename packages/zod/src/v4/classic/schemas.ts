@@ -1392,9 +1392,10 @@ export interface ZodArray<T extends core.SomeType = core.$ZodType>
   "~standard": ZodStandardSchemaWithJSON<this>;
 }
 export const ZodArray: core.$constructor<ZodArray> = /*@__PURE__*/ core.$constructor("ZodArray", (inst, def) => {
+  cycles.provide(inst);
   core.$ZodArray.init(inst, def);
-  inst._zod.cycles = cycles.cycleOps;
   ZodType.init(inst, def);
+  cycles.arm(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.arrayProcessor(inst, ctx, json, params);
 
   inst.element = def.element;
@@ -1520,9 +1521,10 @@ export interface ZodObject<
 }
 
 export const ZodObject: core.$constructor<ZodObject> = /*@__PURE__*/ core.$constructor("ZodObject", (inst, def) => {
+  cycles.provide(inst);
   core.$ZodObjectJIT.init(inst, def);
-  inst._zod.cycles = cycles.cycleOps;
   ZodType.init(inst, def);
+  cycles.arm(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.objectProcessor(inst, ctx, json, params);
 
   util.defineLazy(inst, "shape", () => {
@@ -1737,9 +1739,10 @@ export interface ZodTuple<
   rest<Rest extends core.SomeType = core.$ZodType>(rest: Rest): ZodTuple<T, Rest>;
 }
 export const ZodTuple: core.$constructor<ZodTuple> = /*@__PURE__*/ core.$constructor("ZodTuple", (inst, def) => {
+  cycles.provide(inst);
   core.$ZodTuple.init(inst, def);
-  inst._zod.cycles = cycles.cycleOps;
   ZodType.init(inst, def);
+  cycles.arm(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.tupleProcessor(inst, ctx, json, params);
   inst.rest = (rest) =>
     inst.clone({
@@ -1785,9 +1788,10 @@ export interface ZodRecord<
   valueType: Value;
 }
 export const ZodRecord: core.$constructor<ZodRecord> = /*@__PURE__*/ core.$constructor("ZodRecord", (inst, def) => {
+  cycles.provide(inst);
   core.$ZodRecord.init(inst, def);
-  inst._zod.cycles = cycles.cycleOps;
   ZodType.init(inst, def);
+  cycles.arm(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.recordProcessor(inst, ctx, json, params);
 
   inst.keyType = def.keyType;
@@ -1858,9 +1862,10 @@ export interface ZodMap<Key extends core.SomeType = core.$ZodType, Value extends
   size(size: number, params?: string | core.$ZodCheckSizeEqualsParams): this;
 }
 export const ZodMap: core.$constructor<ZodMap> = /*@__PURE__*/ core.$constructor("ZodMap", (inst, def) => {
+  cycles.provide(inst);
   core.$ZodMap.init(inst, def);
-  inst._zod.cycles = cycles.cycleOps;
   ZodType.init(inst, def);
+  cycles.arm(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.mapProcessor(inst, ctx, json, params);
   inst.keyType = def.keyType;
   inst.valueType = def.valueType;
@@ -1894,9 +1899,10 @@ export interface ZodSet<T extends core.SomeType = core.$ZodType>
   size(size: number, params?: string | core.$ZodCheckSizeEqualsParams): this;
 }
 export const ZodSet: core.$constructor<ZodSet> = /*@__PURE__*/ core.$constructor("ZodSet", (inst, def) => {
+  cycles.provide(inst);
   core.$ZodSet.init(inst, def);
-  inst._zod.cycles = cycles.cycleOps;
   ZodType.init(inst, def);
+  cycles.arm(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.setProcessor(inst, ctx, json, params);
 
   inst.min = (...args) => inst.check(core._minSize(...args));
@@ -2088,7 +2094,7 @@ export const ZodTransform: core.$constructor<ZodTransform> = /*@__PURE__*/ core.
 
       // The value is a placeholder a back-edge is still waiting on, so the cycle
       // closes through this transform. Its output can't exist in time to bind.
-      if (cycles.isPendingPlaceholder(_ctx, payload.value)) throw new cycles.ZodCyclicError();
+      if (cycles.isPending(_ctx, payload.value)) throw new cycles.ZodCyclicError();
 
       (payload as core.$RefinementCtx).addIssue = (issue) => {
         if (typeof issue === "string") {
