@@ -2039,6 +2039,8 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
       const isOptionalIn = el._zod.optin === "optional";
       const isOptionalOut = el._zod.optout === "optional";
 
+      // Every key reports absence, so this path and the fastpass hand $ZodExactOptional
+      // the same signal whatever the field's optin/optout.
       const isPresent = key in input;
       const r = el._zod.run({ value: input[key], issues: [], absent: !isPresent }, ctx);
       if (r instanceof Promise) {
@@ -2069,12 +2071,11 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
       const normalized = _normalized.value;
       const doc = new Doc(["shape", "payload", "ctx"]);
 
-      const parseStr = (key: string, absent?: string) => {
+      // Every branch passes `absent`, keeping one payload shape across the generated
+      // function; omitting it on required keys measured slower, not faster.
+      const parseStr = (key: string, absent: string) => {
         const k = util.esc(key);
-        const payload = absent
-          ? `{ value: input[${k}], issues: [], absent: ${absent} }`
-          : `{ value: input[${k}], issues: [] }`;
-        return `shape[${k}]._zod.run(${payload}, ctx)`;
+        return `shape[${k}]._zod.run({ value: input[${k}], issues: [], absent: ${absent} }, ctx)`;
       };
 
       doc.write(`const input = payload.value;`);
@@ -2119,9 +2120,9 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
 
       `);
         } else if (!isOptionalIn) {
-          doc.write(`const ${id} = ${parseStr(key)};`);
+          doc.write(`const ${id}_present = ${isPresent};`);
+          doc.write(`const ${id} = ${parseStr(key, `!${id}_present`)};`);
           doc.write(`
-        const ${id}_present = ${isPresent};
         if (${id}.issues.length) {
           payload.issues = payload.issues.concat(${id}.issues.map(iss => ({
             ...iss,
@@ -2143,7 +2144,8 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
 
       `);
         } else {
-          doc.write(`const ${id} = ${parseStr(key)};`);
+          doc.write(`const ${id}_present = ${isPresent};`);
+          doc.write(`const ${id} = ${parseStr(key, `!${id}_present`)};`);
           doc.write(`
         if (${id}.issues.length) {
           payload.issues = payload.issues.concat(${id}.issues.map(iss => ({
@@ -2153,7 +2155,7 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
         }
 
         if (${id}.value === undefined) {
-          if (${isPresent}) {
+          if (${id}_present) {
             newResult[${k}] = undefined;
           }
         } else {
@@ -3684,9 +3686,11 @@ export const $ZodExactOptional: core.$constructor<$ZodExactOptional> = /*@__PURE
     // inner type matters because a coercive one turns a missing key into a real
     // value (z.coerce.number() reads undefined as NaN) that the object then emits.
     // An inner type with optin "optional" consumes undefined on purpose, so it
-    // still runs and its default still applies.
+    // still runs and its default still applies. The value must still be undefined
+    // too: an outer $ZodPrefault forwards the same payload with `absent` set after
+    // substituting its value, and that value has to reach the inner type.
     inst._zod.parse = (payload, ctx) => {
-      if (payload.absent && def.innerType._zod.optin !== "optional") {
+      if (payload.absent && payload.value === undefined && def.innerType._zod.optin !== "optional") {
         return payload;
       }
       return def.innerType._zod.run(payload, ctx);

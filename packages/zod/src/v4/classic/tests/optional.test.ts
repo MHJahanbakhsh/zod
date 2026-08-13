@@ -273,6 +273,69 @@ test("exactOptional in objects - an inner default still applies to an absent key
   }
 });
 
+test("exactOptional in objects - a wrapper outside it sees the same result in both engines", () => {
+  // A wrapper around exactOptional lands in a different fastpass branch depending on
+  // its optin/optout, so every branch has to report absence the same way.
+  const outer: [string, z.ZodType][] = [
+    ["prefault", z.coerce.number().exactOptional().prefault("42")],
+    ["nonoptional", z.coerce.number().exactOptional().nonoptional()],
+    [
+      "transform",
+      z
+        .string()
+        .exactOptional()
+        .transform((v) => v),
+    ],
+    ["catch", z.string().exactOptional().catch("x")],
+    ["default", z.coerce.number().exactOptional().default(7)],
+    ["required sibling", z.string()],
+  ];
+
+  for (const [label, inner] of outer) {
+    const schema = z.object({ a: inner as any });
+    const jit = schema.safeParse({});
+    const jitless = schema.safeParse({}, { jitless: true });
+    expect({ [label]: jit.success ? jit.data : jit.error.issues }).toEqual({
+      [label]: jitless.success ? jitless.data : jitless.error.issues,
+    });
+  }
+});
+
+test("exactOptional in objects - prefault runs its value through the inner type", () => {
+  // prefault substitutes a value and forwards the same payload, so the absent-key
+  // short-circuit must not swallow it — the coercion still has to run.
+  const schema = z.object({ a: z.coerce.number().exactOptional().prefault("42") });
+  expect(schema.parse({})).toEqual({ a: 42 });
+  expect(schema.parse({}, { jitless: true })).toEqual({ a: 42 });
+});
+
+test("exactOptional in objects - an absent key is not an error for an outer wrapper to react to", () => {
+  // Absence is not a parse failure, so a surrounding catch has nothing to recover
+  // and a surrounding transform never runs.
+  const caught = z.object({ a: z.string().exactOptional().catch("x") });
+  expect(caught.parse({})).toEqual({});
+  expect(caught.parse({}, { jitless: true })).toEqual({});
+  expect(caught.parse({ a: 1 as any })).toEqual({ a: "x" });
+
+  const transformed = z.object({
+    a: z
+      .string()
+      .exactOptional()
+      .transform((v) => v),
+  });
+  expect(transformed.parse({})).toEqual({});
+  expect(transformed.parse({}, { jitless: true })).toEqual({});
+
+  // nonoptional still requires the key, and reports the missing key rather than the
+  // type the inner coercion would have produced from undefined.
+  const required = z.object({ a: z.string().exactOptional().nonoptional() });
+  expect(required.safeParse({}).error!.issues[0]).toMatchObject({ code: "invalid_type", expected: "nonoptional" });
+  expect(required.safeParse({}, { jitless: true }).error!.issues[0]).toMatchObject({
+    code: "invalid_type",
+    expected: "nonoptional",
+  });
+});
+
 test("exactOptional type inference in objects", () => {
   const schema = z.object({
     a: z.string().exactOptional(),
