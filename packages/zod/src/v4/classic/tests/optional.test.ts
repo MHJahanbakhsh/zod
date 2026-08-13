@@ -230,6 +230,49 @@ test("exactOptional in objects - explicit undefined rejected", () => {
   expect(schema.safeParse({ a: undefined }, { jitless: true }).success).toEqual(false);
 });
 
+test("exactOptional in objects - coercion doesn't materialize an absent key", () => {
+  for (const inner of [z.coerce.number(), z.coerce.string(), z.coerce.boolean()]) {
+    const schema = z.object({ a: inner.exactOptional() });
+    expect(schema.parse({})).toEqual({});
+    expect(schema.parse({}, { jitless: true })).toEqual({});
+  }
+
+  // A present key still runs the coercion.
+  const num = z.object({ a: z.coerce.number().exactOptional() });
+  expect(num.parse({ a: "42" })).toEqual({ a: 42 });
+  expect(num.parse({ a: "42" }, { jitless: true })).toEqual({ a: 42 });
+  expect(num.safeParse({ a: undefined }).success).toEqual(false);
+
+  // An absent key doesn't run the inner type at all.
+  let ran = 0;
+  const counted = z.object({
+    a: z
+      .any()
+      .transform((v) => {
+        ran++;
+        return v;
+      })
+      .exactOptional(),
+  });
+  counted.parse({});
+  counted.parse({}, { jitless: true });
+  expect(ran).toEqual(0);
+});
+
+test("exactOptional in objects - an inner default still applies to an absent key", () => {
+  // `optin: "optional"` means the inner type consumes undefined on purpose, so it
+  // runs even when the key is missing — unlike a coercion.
+  for (const inner of [
+    z.string().default("x"),
+    z.string().default("x").nullable(),
+    z.string().default("x").pipe(z.string()),
+  ]) {
+    const schema = z.object({ a: inner.exactOptional() });
+    expect(schema.parse({})).toEqual({ a: "x" });
+    expect(schema.parse({}, { jitless: true })).toEqual({ a: "x" });
+  }
+});
+
 test("exactOptional type inference in objects", () => {
   const schema = z.object({
     a: z.string().exactOptional(),

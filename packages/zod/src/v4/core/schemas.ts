@@ -41,6 +41,10 @@ export interface ParsePayload<T = unknown> {
    * undefined. Set by $ZodCatch when catchValue substitutes and by every
    * $ZodTransform invocation. */
   fallback?: boolean | undefined;
+  /** @internal Set by object parsers when the key is missing from the input, as
+   * opposed to present and holding `undefined`. Only $ZodExactOptional needs to
+   * tell those apart. */
+  absent?: boolean | undefined;
 }
 
 export type CheckFn<T> = (input: ParsePayload<T>) => util.MaybeAsync<void>;
@@ -1811,11 +1815,10 @@ function handlePropertyResult(
   result: ParsePayload,
   final: ParsePayload,
   key: PropertyKey,
-  input: any,
   isOptionalIn: boolean,
-  isOptionalOut: boolean
+  isOptionalOut: boolean,
+  isPresent: boolean
 ) {
-  const isPresent = key in input;
   if (result.issues.length) {
     // For optional-in/out schemas, ignore errors on absent keys.
     if (isOptionalIn && isOptionalOut && !isPresent) {
@@ -1945,9 +1948,10 @@ function handleCatchall(
     const r = _catchall.run({ value: input[key], issues: [] }, ctx);
 
     if (r instanceof Promise) {
-      proms.push(r.then((r) => handlePropertyResult(r, payload, key, input, isOptionalIn, isOptionalOut)));
+      // Every key here came out of `for (const key in input)`, so it is present.
+      proms.push(r.then((r) => handlePropertyResult(r, payload, key, isOptionalIn, isOptionalOut, true)));
     } else {
-      handlePropertyResult(r, payload, key, input, isOptionalIn, isOptionalOut);
+      handlePropertyResult(r, payload, key, isOptionalIn, isOptionalOut, true);
     }
   }
 
@@ -2035,11 +2039,12 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
       const isOptionalIn = el._zod.optin === "optional";
       const isOptionalOut = el._zod.optout === "optional";
 
-      const r = el._zod.run({ value: input[key], issues: [] }, ctx);
+      const isPresent = key in input;
+      const r = el._zod.run({ value: input[key], issues: [], absent: !isPresent }, ctx);
       if (r instanceof Promise) {
-        proms.push(r.then((r) => handlePropertyResult(r, payload, key, input, isOptionalIn, isOptionalOut)));
+        proms.push(r.then((r) => handlePropertyResult(r, payload, key, isOptionalIn, isOptionalOut, isPresent)));
       } else {
-        handlePropertyResult(r, payload, key, input, isOptionalIn, isOptionalOut);
+        handlePropertyResult(r, payload, key, isOptionalIn, isOptionalOut, isPresent);
       }
     }
 
@@ -2064,9 +2069,12 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
       const normalized = _normalized.value;
       const doc = new Doc(["shape", "payload", "ctx"]);
 
-      const parseStr = (key: string) => {
+      const parseStr = (key: string, absent?: string) => {
         const k = util.esc(key);
-        return `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
+        const payload = absent
+          ? `{ value: input[${k}], issues: [], absent: ${absent} }`
+          : `{ value: input[${k}], issues: [] }`;
+        return `shape[${k}]._zod.run(${payload}, ctx)`;
       };
 
       doc.write(`const input = payload.value;`);
@@ -2088,13 +2096,14 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
         const isOptionalIn = schema?._zod?.optin === "optional";
         const isOptionalOut = schema?._zod?.optout === "optional";
 
-        doc.write(`const ${id} = ${parseStr(key)};`);
-
         if (isOptionalIn && isOptionalOut) {
+          // Presence is hoisted so it can be handed to the schema as `absent` and
+          // reused below, instead of being re-tested on each use.
+          doc.write(`const ${id}_present = ${isPresent};`);
+          doc.write(`const ${id} = ${parseStr(key, `!${id}_present`)};`);
           // For optional-in/out schemas, ignore errors on absent keys — and,
           // like the interpreted path, drop the value produced alongside them.
           doc.write(`
-        const ${id}_present = ${isPresent};
         if (!${id}.issues.length || ${id}_present) {
           if (${id}.issues.length) {
             payload.issues = payload.issues.concat(${id}.issues.map(iss => ({
@@ -2110,6 +2119,7 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
 
       `);
         } else if (!isOptionalIn) {
+          doc.write(`const ${id} = ${parseStr(key)};`);
           doc.write(`
         const ${id}_present = ${isPresent};
         if (${id}.issues.length) {
@@ -2133,6 +2143,7 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
 
       `);
         } else {
+          doc.write(`const ${id} = ${parseStr(key)};`);
           doc.write(`
         if (${id}.issues.length) {
           payload.issues = payload.issues.concat(${id}.issues.map(iss => ({
@@ -2140,7 +2151,7 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
             path: iss.path ? [${k}, ...iss.path] : [${k}]
           })));
         }
-        
+
         if (${id}.value === undefined) {
           if (${isPresent}) {
             newResult[${k}] = undefined;
@@ -3668,8 +3679,16 @@ export const $ZodExactOptional: core.$constructor<$ZodExactOptional> = /*@__PURE
     util.defineLazy(inst._zod, "values", () => def.innerType._zod.values);
     util.defineLazy(inst._zod, "pattern", () => def.innerType._zod.pattern);
 
-    // Override parse to just delegate (no undefined handling)
+    // $ZodOptional short-circuits on an `undefined` value; this short-circuits on
+    // an absent key, which is the whole difference between the two. Skipping the
+    // inner type matters because a coercive one turns a missing key into a real
+    // value (z.coerce.number() reads undefined as NaN) that the object then emits.
+    // An inner type with optin "optional" consumes undefined on purpose, so it
+    // still runs and its default still applies.
     inst._zod.parse = (payload, ctx) => {
+      if (payload.absent && def.innerType._zod.optin !== "optional") {
+        return payload;
+      }
       return def.innerType._zod.run(payload, ctx);
     };
   }
