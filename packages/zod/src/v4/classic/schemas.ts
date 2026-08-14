@@ -3,7 +3,6 @@ import { util } from "../core/index.js";
 import * as processors from "../core/json-schema-processors.js";
 import type { StandardSchemaWithJSONProps } from "../core/standard-schema.js";
 import { createStandardJSONSchemaMethod, createToJSONSchemaMethod } from "../core/to-json-schema.js";
-import * as cycles from "./cycles.js";
 
 import * as checks from "./checks.js";
 import * as parse from "./parse.js";
@@ -1392,10 +1391,10 @@ export interface ZodArray<T extends core.SomeType = core.$ZodType>
   "~standard": ZodStandardSchemaWithJSON<this>;
 }
 export const ZodArray: core.$constructor<ZodArray> = /*@__PURE__*/ core.$constructor("ZodArray", (inst, def) => {
-  cycles.provide(inst);
+  core.attachMemoizer(inst);
   core.$ZodArray.init(inst, def);
   ZodType.init(inst, def);
-  cycles.arm(inst);
+  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.arrayProcessor(inst, ctx, json, params);
 
   inst.element = def.element;
@@ -1521,10 +1520,10 @@ export interface ZodObject<
 }
 
 export const ZodObject: core.$constructor<ZodObject> = /*@__PURE__*/ core.$constructor("ZodObject", (inst, def) => {
-  cycles.provide(inst);
+  core.attachMemoizer(inst);
   core.$ZodObjectJIT.init(inst, def);
   ZodType.init(inst, def);
-  cycles.arm(inst);
+  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.objectProcessor(inst, ctx, json, params);
 
   util.defineLazy(inst, "shape", () => {
@@ -1739,10 +1738,10 @@ export interface ZodTuple<
   rest<Rest extends core.SomeType = core.$ZodType>(rest: Rest): ZodTuple<T, Rest>;
 }
 export const ZodTuple: core.$constructor<ZodTuple> = /*@__PURE__*/ core.$constructor("ZodTuple", (inst, def) => {
-  cycles.provide(inst);
+  core.attachMemoizer(inst);
   core.$ZodTuple.init(inst, def);
   ZodType.init(inst, def);
-  cycles.arm(inst);
+  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.tupleProcessor(inst, ctx, json, params);
   inst.rest = (rest) =>
     inst.clone({
@@ -1788,10 +1787,10 @@ export interface ZodRecord<
   valueType: Value;
 }
 export const ZodRecord: core.$constructor<ZodRecord> = /*@__PURE__*/ core.$constructor("ZodRecord", (inst, def) => {
-  cycles.provide(inst);
+  core.attachMemoizer(inst);
   core.$ZodRecord.init(inst, def);
   ZodType.init(inst, def);
-  cycles.arm(inst);
+  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.recordProcessor(inst, ctx, json, params);
 
   inst.keyType = def.keyType;
@@ -1862,10 +1861,10 @@ export interface ZodMap<Key extends core.SomeType = core.$ZodType, Value extends
   size(size: number, params?: string | core.$ZodCheckSizeEqualsParams): this;
 }
 export const ZodMap: core.$constructor<ZodMap> = /*@__PURE__*/ core.$constructor("ZodMap", (inst, def) => {
-  cycles.provide(inst);
+  core.attachMemoizer(inst);
   core.$ZodMap.init(inst, def);
   ZodType.init(inst, def);
-  cycles.arm(inst);
+  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.mapProcessor(inst, ctx, json, params);
   inst.keyType = def.keyType;
   inst.valueType = def.valueType;
@@ -1899,10 +1898,10 @@ export interface ZodSet<T extends core.SomeType = core.$ZodType>
   size(size: number, params?: string | core.$ZodCheckSizeEqualsParams): this;
 }
 export const ZodSet: core.$constructor<ZodSet> = /*@__PURE__*/ core.$constructor("ZodSet", (inst, def) => {
-  cycles.provide(inst);
+  core.attachMemoizer(inst);
   core.$ZodSet.init(inst, def);
   ZodType.init(inst, def);
-  cycles.arm(inst);
+  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.setProcessor(inst, ctx, json, params);
 
   inst.min = (...args) => inst.check(core._minSize(...args));
@@ -2094,7 +2093,7 @@ export const ZodTransform: core.$constructor<ZodTransform> = /*@__PURE__*/ core.
 
       // The value is a placeholder a back-edge is still waiting on, so the cycle
       // closes through this transform. Its output can't exist in time to bind.
-      if (cycles.isPending(_ctx, payload.value)) throw new cycles.ZodCyclicError();
+      if (core.isBackEdge(_ctx, payload.value)) throw new core.$ZodCyclicError();
 
       (payload as core.$RefinementCtx).addIssue = (issue) => {
         if (typeof issue === "string") {

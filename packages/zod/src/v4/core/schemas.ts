@@ -31,10 +31,8 @@ export interface ParseContextInternal<T extends errors.$ZodIssueBase = never> ex
   readonly skipChecks?: boolean;
 }
 
-/** @internal Supplies the object a container will build into. A layer that
- * wants a parse to survive cyclic input injects one per schema instance; it
- * registers the object here, before any child is parsed, so a reference back to
- * the same input resolves to it. `zod/mini` injects nothing. */
+/** @internal Supplies the object a container builds into, registered before any
+ * child is parsed so a reference back to the same input resolves to it. */
 export interface $ZodMemoizer {
   alloc<T extends object>(inst: $ZodType, payload: ParsePayload, empty: T, ctx: ParseContextInternal): T;
 }
@@ -133,7 +131,7 @@ export interface _$ZodTypeInternals {
   /** @internal */
   optout?: "optional" | undefined;
 
-  /** @internal Injected per instance by a layer that supports cyclic input. */
+  /** @internal */
   memoizer?: $ZodMemoizer | undefined;
 
   /** @internal The set of literal values that will pass validation. Must be an exhaustive set. Used to determine optionality in z.record().
