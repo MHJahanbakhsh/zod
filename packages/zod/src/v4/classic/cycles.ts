@@ -95,6 +95,15 @@ interface Memoizer extends core.$ZodMemoizer {
    * `alloc` doesn't repeat the lookup the wrapper just did. `alloc` consumes it
    * synchronously at the top of the container's parse, before any child runs. */
   bucket: Map<object, MemoEntry> | undefined;
+  /** The bucket this schema used for the parse identified by `ctx`. A recursive
+   * schema is re-entered many times per parse and the bucket never changes, so
+   * this replaces a map lookup per node with an identity check. */
+  ctx: object | undefined;
+  ownBucket: Map<object, MemoEntry> | undefined;
+  /** Entries this schema has allocated and not yet finished. `alloc` runs in the
+   * synchronous part of a container's parse and the wrapper pops immediately
+   * after that part returns, so the two nest even when children are async. */
+  stack: MemoEntry[];
 }
 
 /**
@@ -106,11 +115,16 @@ export function provide(inst: core.$ZodType): void {
   const m: Memoizer = {
     armed: undefined,
     bucket: undefined,
+    ctx: undefined,
+    ownBucket: undefined,
+    stack: [],
     alloc(_inst, payload, empty, _ctx) {
       const b = m.bucket;
       if (!b) return empty;
       m.bucket = undefined;
-      b.set(payload.value as object, { value: empty, issues: null });
+      const entry: MemoEntry = { value: empty, issues: null };
+      b.set(payload.value as object, entry);
+      m.stack.push(entry);
       return empty;
     },
   };
@@ -151,7 +165,14 @@ export function arm(inst: core.$ZodType): void {
         (ctx as WithState)[STATE] = state;
       }
 
-      const byInput = bucket(state, inst);
+      let byInput: Map<object, MemoEntry>;
+      if (m.ctx === ctx) {
+        byInput = m.ownBucket!;
+      } else {
+        byInput = bucket(state, inst);
+        m.ctx = ctx;
+        m.ownBucket = byInput;
+      }
       const hit = byInput.get(input);
       if (hit) {
         payload.value = hit.value;
@@ -168,21 +189,20 @@ export function arm(inst: core.$ZodType): void {
       }
 
       m.bucket = byInput;
+      const depth = m.stack.length;
       const result = base(payload, ctx);
       m.bucket = undefined;
+      // Nothing was allocated when the container rejected its input outright.
+      const entry = m.stack.length > depth ? m.stack.pop()! : undefined;
 
-      // The entry is looked up rather than carried: a nested node of this same
-      // schema shares this memoizer and would clobber anything stashed on it.
-      // Written out twice so the sync path allocates no closure — it runs once
-      // per node, and capturing `byInput`/`input` there dominated everything else.
+      // The sync path is written out longhand so it allocates no closure — that
+      // ran once per node and dominated everything else here.
       if (result instanceof Promise) {
         return result.then((r) => {
-          const entry = byInput.get(input);
           if (entry) entry.issues = r.issues.length ? r.issues.slice() : EMPTY_ISSUES;
           return r;
         });
       }
-      const entry = byInput.get(input);
       if (entry) entry.issues = result.issues.length ? result.issues.slice() : EMPTY_ISSUES;
       return result;
     };
