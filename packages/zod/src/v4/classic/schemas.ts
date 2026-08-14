@@ -1394,7 +1394,6 @@ export const ZodArray: core.$constructor<ZodArray> = /*@__PURE__*/ core.$constru
   core.attachMemoizer(inst);
   core.$ZodArray.init(inst, def);
   ZodType.init(inst, def);
-  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.arrayProcessor(inst, ctx, json, params);
 
   inst.element = def.element;
@@ -1523,7 +1522,6 @@ export const ZodObject: core.$constructor<ZodObject> = /*@__PURE__*/ core.$const
   core.attachMemoizer(inst);
   core.$ZodObjectJIT.init(inst, def);
   ZodType.init(inst, def);
-  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.objectProcessor(inst, ctx, json, params);
 
   util.defineLazy(inst, "shape", () => {
@@ -1741,7 +1739,6 @@ export const ZodTuple: core.$constructor<ZodTuple> = /*@__PURE__*/ core.$constru
   core.attachMemoizer(inst);
   core.$ZodTuple.init(inst, def);
   ZodType.init(inst, def);
-  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.tupleProcessor(inst, ctx, json, params);
   inst.rest = (rest) =>
     inst.clone({
@@ -1790,7 +1787,6 @@ export const ZodRecord: core.$constructor<ZodRecord> = /*@__PURE__*/ core.$const
   core.attachMemoizer(inst);
   core.$ZodRecord.init(inst, def);
   ZodType.init(inst, def);
-  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.recordProcessor(inst, ctx, json, params);
 
   inst.keyType = def.keyType;
@@ -1864,7 +1860,6 @@ export const ZodMap: core.$constructor<ZodMap> = /*@__PURE__*/ core.$constructor
   core.attachMemoizer(inst);
   core.$ZodMap.init(inst, def);
   ZodType.init(inst, def);
-  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.mapProcessor(inst, ctx, json, params);
   inst.keyType = def.keyType;
   inst.valueType = def.valueType;
@@ -1901,7 +1896,6 @@ export const ZodSet: core.$constructor<ZodSet> = /*@__PURE__*/ core.$constructor
   core.attachMemoizer(inst);
   core.$ZodSet.init(inst, def);
   ZodType.init(inst, def);
-  core.armMemoizer(inst);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.setProcessor(inst, ctx, json, params);
 
   inst.min = (...args) => inst.check(core._minSize(...args));

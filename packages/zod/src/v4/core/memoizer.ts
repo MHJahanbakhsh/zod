@@ -1,5 +1,6 @@
 import type * as errors from "./errors.js";
-import type { $ZodMemoizer, $ZodType } from "./schemas.js";
+import type { $ZodMemoizer, $ZodType, ParseContextInternal, ParsePayload } from "./schemas.js";
+import type * as util from "./util.js";
 
 export class $ZodCyclicError extends Error {
   constructor() {
@@ -85,9 +86,8 @@ function bucketFor(state: State, inst: $ZodType): Map<object, Entry> {
 }
 
 /**
- * Gives a container the memoizer that registers its output before it descends,
- * so a reference back to the same input resolves to the object the caller
- * receives. Call before the container's `init`, which reads it once.
+ * Gives a container cycle support. Call before the container's `init`, which
+ * reads the memoizer once and closes over it.
  */
 export function attachMemoizer(inst: $ZodType): void {
   const m: Memoizer = {
@@ -107,26 +107,24 @@ export function attachMemoizer(inst: $ZodType): void {
     },
   };
   inst._zod.memoizer = m;
-}
 
-/**
- * Short-circuits a repeat visit, which also keeps the node's checks from running
- * against a half-built value. Call after the container's `init`: core assigns
- * `run` from a deferred of its own and would otherwise replace this one.
- */
-export function armMemoizer(inst: $ZodType): void {
-  const m = inst._zod.memoizer as Memoizer;
-
+  // Wraps `parse`, not `run`. `run` is assigned by a deferred of core's own that
+  // would replace anything installed here first; wrapping `parse` reaches both
+  // ways core builds `run` — it copies `parse` when there are no checks, and
+  // reads it dynamically when there are.
   inst._zod.deferred ??= [];
   inst._zod.deferred.push(() => {
-    const base = inst._zod.run;
+    const base = inst._zod.parse;
 
-    inst._zod.run = (payload, ctx) => {
+    const wrapped = (payload: ParsePayload, ctx: ParseContextInternal): util.MaybeAsync<ParsePayload> => {
       if (m.recursive === undefined) {
         m.recursive = isRecursive(inst, new Set());
         if (!m.recursive) {
-          // Nothing here can ever fire, so take both halves back out.
-          inst._zod.run = base;
+          // Nothing here can ever fire, so take it back out. `run` has to be
+          // checked too: with no checks on the schema, core copies `parse` into
+          // it rather than reading it each time.
+          inst._zod.parse = base;
+          if (inst._zod.run === wrapped) inst._zod.run = base;
           return base(payload, ctx);
         }
       }
@@ -155,6 +153,8 @@ export function armMemoizer(inst: $ZodType): void {
         if (hit.issues) {
           payload.issues.push(...hit.issues);
         } else {
+          // Still being parsed: its own checks cover it, so skip them here.
+          payload.memo = true;
           state.backEdges ??= new Set();
           state.backEdges.add(hit.value as object);
         }
@@ -179,6 +179,8 @@ export function armMemoizer(inst: $ZodType): void {
       if (entry) entry.issues = result.issues.length ? result.issues.slice() : NO_ISSUES;
       return result;
     };
+
+    inst._zod.parse = wrapped;
   });
 }
 
