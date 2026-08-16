@@ -529,6 +529,32 @@ test("propertyNames alongside additionalProperties: false", () => {
   expect(() => schema.parse({ c: "z" })).toThrow();
 });
 
+// Regression for #6403: propertyNames must not short-circuit additionalProperties:false
+// (same gap #6199 fixed for patternProperties). propertyNames is not an exemption —
+// with no properties map, additionalProperties:false forbids every key.
+test("propertyNames with additionalProperties false and no properties (#6403)", () => {
+  const schema = fromJSONSchema({
+    type: "object",
+    propertyNames: { pattern: "^S_" },
+    additionalProperties: false,
+  });
+  expect(schema.safeParse({}).success).toBe(true);
+  expect(schema.safeParse({ S_name: "ok" }).success).toBe(false);
+  expect(schema.safeParse({ X_A: false }).success).toBe(false);
+});
+
+test("propertyNames pattern with properties and additionalProperties false (#6403)", () => {
+  const schema = fromJSONSchema({
+    type: "object",
+    properties: { S_known: { type: "string" } },
+    propertyNames: { type: "string", pattern: "^S_" },
+    additionalProperties: false,
+  });
+  expect(schema.parse({ S_known: "ok" })).toEqual({ S_known: "ok" });
+  expect(schema.safeParse({ S_known: "ok", X_A: 1 }).success).toBe(false);
+  expect(schema.safeParse({ S_known: "ok", S_extra: "no" }).success).toBe(false);
+});
+
 test("propertyNames alongside patternProperties", () => {
   const schema = fromJSONSchema({
     type: "object",
